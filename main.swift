@@ -319,7 +319,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     var positionSource: DispatchSourceTimer?
     var lastAXFrame: NSRect?
+    /// When the Apple menu item was last read through Accessibility.
+    private var lastAXQuery = Date.distantPast
+    /// The menu-bar windows the previous tick saw. A change (a display
+    /// added, a bar shown or hidden) makes the next tick read AX again.
+    private var lastBarRects: [NSRect] = []
     var missionControlActive = false
+
+    /// How often to re-read the Apple item through Accessibility while the
+    /// bar is settled and nothing observable has changed. Each read is an
+    /// IPC round trip into the app that owns the menu bar; at the 100 ms
+    /// idle tick that was ten a second, all day, for a frame that almost
+    /// never moves. Events (screen, app and space changes) and any change
+    /// in the bar windows still read it at once. This interval only bounds
+    /// the case nothing announces: focus moving to another display inside
+    /// the same app, which moves the Apple item to that display's bar.
+    static let axRefreshInterval: TimeInterval = 0.5
     /// When the pointer was last near a screen's top edge (timer queue only).
     private var pointerLastNearTop = Date.distantPast
 
@@ -438,9 +453,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.overlayWindow.orderOut(nil)
                 } else if !mc && self.missionControlActive {
                     self.missionControlActive = false
-                    self.positionOverlay(barRects: barRects)
+                    self.positionOverlay(barRects: barRects, refresh: true)
                 } else if !mc {
-                    self.positionOverlay(barRects: barRects)
+                    self.positionOverlay(barRects: barRects, windows: windows)
                 }
             }
         }
@@ -641,16 +656,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return max(0, barRect.maxY - screen.frame.maxY)
     }
 
-    func positionOverlay(barRects: [NSRect]) {
+    /// Place and show the overlay.
+    ///
+    /// - Parameters:
+    ///   - windows: the tick's on-screen window snapshot, used to raise the
+    ///     overlay only when something has pushed it behind the menu bar.
+    ///     Nil means no snapshot: raise it regardless.
+    ///   - refresh: an event (screen, app or space change, Mission Control
+    ///     closing) asked for this, so read AX now and raise the overlay.
+    func positionOverlay(barRects: [NSRect], windows: [[String: Any]]? = nil, refresh: Bool = false) {
         guard !missionControlActive else { return }
+
+        let barsChanged = barRects != lastBarRects
+        lastBarRects = barRects
 
         // An overlay for a hidden bar must hide with it. Covers launching
         // while an auto-hidden bar is off screen, the hide after a hover
         // reveal (issue #2's "sticky" rainbow), and full-screen spaces.
         guard !barRects.isEmpty else {
-            overlayWindow.orderOut(nil)
+            if overlayWindow.isVisible { overlayWindow.orderOut(nil) }
             return
         }
+
+        // Ordering the window front is a window-server transaction. Doing it
+        // on every 100 ms tick kept WindowServer busy all day. Synthetic space
+        // switches do push the overlay behind the menu bar without any
+        // notification (d4d6c3d), so check the snapshot the tick already
+        // took instead: raise only when the overlay is missing from it or a
+        // menu-bar window sits in front of it.
+        let needsRaising = refresh
+            || !overlayWindow.isVisible
+            || windows.map { Self.overlayIsCovered(overlayWindow.windowNumber, in: $0) } ?? true
 
         // Mid slide, ride the bar: shift the settled frame up by the bar's
         // current rise so the rainbow moves with the bar instead of popping
@@ -658,9 +694,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // it reports settled layout coordinates, so the cached frame plus
         // the measured rise is both correct and cheap at animation cadence.
         let rise = barRects.map { Self.rise(of: $0) }.max() ?? 0
+        let axDue = refresh || barsChanged
+            || Date().timeIntervalSince(lastAXQuery) >= Self.axRefreshInterval
 
         let frame: NSRect
-        if rise <= 0.5, let axFrame = queryAppleMenuFrame() {
+        if rise <= 0.5, !axDue, let cached = lastAXFrame {
+            frame = cached
+        } else if rise <= 0.5, let axFrame = queryAppleMenuFrame() {
+            lastAXQuery = Date()
             lastAXFrame = axFrame
             frame = axFrame
         } else if let cached = lastAXFrame {
@@ -671,8 +712,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // position must never be shown at whatever frame it happens to
             // already have.
             if positionOverlayMathematical(barRects: barRects) {
-                overlayWindow.orderFrontRegardless()
-            } else {
+                if needsRaising { overlayWindow.orderFrontRegardless() }
+            } else if overlayWindow.isVisible {
                 overlayWindow.orderOut(nil)
             }
             return
@@ -694,7 +735,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        overlayWindow.orderFrontRegardless()
+        if needsRaising { overlayWindow.orderFrontRegardless() }
+    }
+
+    /// True when the overlay is absent from the on-screen snapshot, or a
+    /// menu-bar window comes before it. The window list is ordered front to
+    /// back, and the overlay's level sits above the menu bar's, so in the
+    /// normal state it precedes every bar window.
+    static func overlayIsCovered(_ windowNumber: Int, in windows: [[String: Any]]) -> Bool {
+        guard let ours = windows.firstIndex(where: { ($0["kCGWindowNumber"] as? Int) == windowNumber }) else {
+            return true
+        }
+        let menuLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+        return windows[..<ours].contains { ($0["kCGWindowLayer"] as? Int) == menuLevel }
     }
 
     /// Position off the bar's measured rect — the rect that exists even when
@@ -749,7 +802,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func repositionOverlay() {
-        positionOverlay(barRects: Self.menuBarWindowRects(in: Self.onScreenWindows()))
+        positionOverlay(barRects: Self.menuBarWindowRects(in: Self.onScreenWindows()), refresh: true)
     }
 
     /// Detect Mission Control from the windows only it puts on screen.
