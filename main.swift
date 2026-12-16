@@ -370,9 +370,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         migrateLegacyPillColorKey()
 
-        // Prompt for Accessibility permission if not already granted
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
-        AXIsProcessTrustedWithOptions(opts)
+        // Ask for Accessibility at launch. On macOS 27.3+ this shows no prompt:
+        // it registers the app as a requester so it appears under "Recently
+        // Requested" in System Settings. The Settings row carries the explainer
+        // and the path to the grant from there.
+        JorvikPermissionWatcher.promptForAccessibility()
 
         createOverlayWindow()
         repositionOverlay()
