@@ -52,7 +52,7 @@ The overlay is click-through — clicking the Apple logo still opens the Apple m
 
 Right-click the small Apple icon in the menu bar and choose **Settings…** to configure:
 
-- **Accessibility** — permission status with grant button
+- **Accessibility** — permission status with grant button. On macOS 27.3 and later Apple renamed this permission to **System & App Protection Override**, and the section title follows the name your Mac uses.
 - **Show icon in menu bar** — hide the small Apple status icon (the one that opens this menu) while keeping the rainbow logo. Your choice persists across launches, including login auto-start. *Shown only on macOS 14–15; on macOS 26 (Tahoe) and later, use System Settings → Menu Bar, which provides this natively.*
 - **Menu bar icon pill** — optional grey background for stronger contrast on busy or wallpaper-tinted menu bars (off by default)
 - **Launch at Login** — start RainbowApple automatically when you log in
@@ -86,7 +86,7 @@ Positioning is deterministic. RainbowApple asks macOS's Accessibility API for th
 
 The frame is read from whichever app *owns* the menu bar at that moment, which isn't always the frontmost one. A background agent app — a menu-bar utility with no menu of its own — can take focus without ever drawing a menu bar, and asking it returns a phantom zero-sized frame. Every candidate frame is checked against the screen's real menu bar before the overlay is allowed to move, so a focus change can't make the rainbow vanish.
 
-Granting Accessibility once is all that's required — the **Grant** button in Settings opens the right pane in System Settings. There's nothing to tune in source.
+Granting once is all that's required. On macOS 27.3 and later Apple removed the system prompt: press **Grant Access** in Settings and RainbowApple walks you through it — System Settings, **+**, RainbowApple under **Recently Requested**, then **Override System Protections**. **Choose Apps** looks safer but does not work for menu-bar apps: every read still fails. On older macOS the button opens the pane and the standard system prompt appears. There's nothing to tune in source.
 
 If Accessibility is denied or revoked, RainbowApple falls back to a mathematical estimate based on the screen's menu-bar height. It's close on most setups, but only the Accessibility-driven path is pixel-perfect across every display configuration.
 
